@@ -49,6 +49,8 @@ OFF_FILE = os.path.join(STATE_DIR, "serial-queue.off")
 OVERNIGHT_FILE = os.path.join(STATE_DIR, "serial-queue.overnight")
 SPLIT_FILE = os.path.join(STATE_DIR, "serial-queue.split")
 LOG_FILE = os.path.join(STATE_DIR, "serial-queue.log")
+SETTINGS_PATH = os.path.join(HOME_DIR, "settings.json")
+LOG_MAX_BYTES = 5 * 1024 * 1024   # roll over instead of growing forever
 
 BURST_WINDOW_SECS = 3.0   # prompts closer together than this = one flushed batch
 # A queued item can legitimately wait many hours (the tail of a long batch),
@@ -82,12 +84,18 @@ OVERNIGHT_DEFAULTS = {
     "max_nudges": 8,        # give up nudging after this many pushbacks
     "report": "overnight-report.md",
     "split_blank": True,
+    "project": "",          # limit the gate to one project tree; "" = anywhere
 }
 
 
 def log(event, **fields):
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
+            previous = LOG_FILE + ".1"
+            if os.path.exists(previous):
+                os.remove(previous)
+            os.replace(LOG_FILE, previous)
         fields.update({"ts": round(time.time(), 3), "event": event})
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(fields, ensure_ascii=False) + "\n")
@@ -114,6 +122,46 @@ def is_system_prompt(text):
     """True for client-injected pseudo-prompts that must bypass the queue."""
     head = (text or "").lstrip()
     return head.startswith(SYSTEM_PROMPT_PREFIXES)
+
+
+def overnight_for(cwd):
+    """Overnight config, or None when this session is outside its project scope.
+
+    Overnight mode is a machine-wide sentinel, so without scoping a gate armed
+    for one project would hold every other session on the machine to a
+    45-minute floor.
+    """
+    cfg = load_overnight()
+    if not cfg:
+        return None
+    scope = cfg.get("project")
+    if not scope:
+        return cfg
+    try:
+        root = os.path.normcase(os.path.abspath(scope))
+        here = os.path.normcase(os.path.abspath(cwd or "."))
+    except Exception:
+        return cfg
+    if here == root or here.startswith(root + os.sep):
+        return cfg
+    return None
+
+
+def resolve_session(session_id):
+    """Map 'latest' / '.' / empty to the most recently touched session."""
+    if session_id and session_id not in ("latest", ".", "-"):
+        return session_id
+    newest, newest_ts = None, -1.0
+    try:
+        for name in os.listdir(STATE_DIR):
+            if not (name.endswith(".state.json") or name.endswith(".queue.jsonl")):
+                continue
+            stamp = os.path.getmtime(os.path.join(STATE_DIR, name))
+            if stamp > newest_ts:
+                newest, newest_ts = name.split(".")[0], stamp
+    except OSError:
+        pass
+    return newest or "unknown"
 
 
 def paths(session_id):
@@ -375,7 +423,7 @@ def handle_prompt_submit(payload):
     queue_file, state_file = paths(session_id)
     state = load_state(state_file)
     now = time.time()
-    cfg = load_overnight()
+    cfg = overnight_for(cwd)
 
     queue = read_queue(queue_file, cfg)
     last_ts = state.get("last_submit_ts", 0)
@@ -469,7 +517,7 @@ def handle_stop(payload):
     session_id = payload.get("session_id", "")
     cwd = payload.get("cwd", "")
     transcript = payload.get("transcript_path", "")
-    cfg = load_overnight()
+    cfg = overnight_for(cwd)
     queue_file, state_file = paths(session_id)
     queue = read_queue(queue_file, cfg)
     state = load_state(state_file)
@@ -563,11 +611,14 @@ JUNK_PROMPTS = ("try again", "continue", "继续", "go", "ok")
 
 def handle_queue(argv):
     """CLI: queue <session-id> [list | clean | clear | move <dst-session-id>]"""
+    known = ("list", "clean", "clear", "move")
     if not argv:
-        print("usage: queue <session-id> [list|clean|clear|move <dst>]")
-        sys.exit(2)
-    sid = argv[0]
-    action = argv[1] if len(argv) > 1 else "list"
+        argv = ["list"]
+    if argv[0] in known:
+        sid, rest = resolve_session("latest"), argv
+    else:
+        sid, rest = resolve_session(argv[0]), argv[1:] or ["list"]
+    action = rest[0]
     queue_file, _ = paths(sid)
     queue = read_queue(queue_file, load_overnight())
 
@@ -602,15 +653,16 @@ def handle_queue(argv):
         return
 
     if action == "move":
-        if len(argv) < 3:
-            print("usage: queue <src-session-id> move <dst-session-id>")
+        if len(rest) < 2:
+            print("usage: queue <src-session-id> move <dst-session-id|latest>")
             sys.exit(2)
-        dst_file, _ = paths(argv[2])
+        dst_sid = resolve_session(rest[1])
+        dst_file, _ = paths(dst_sid)
         dst = read_queue(dst_file, load_overnight())
         write_queue(dst_file, dst + queue)
         write_queue(queue_file, [])
-        log("queue_move", session_id=sid, dst=argv[2], moved=len(queue))
-        print("moved %d items to %s" % (len(queue), argv[2]))
+        log("queue_move", session_id=sid, dst=dst_sid, moved=len(queue))
+        print("moved %d items to %s" % (len(queue), dst_sid))
         return
 
     print("unknown action: %s" % action)
@@ -683,6 +735,135 @@ def handle_overnight(argv):
     print(json.dumps(cfg, ensure_ascii=False, indent=1))
 
 
+def handle_status():
+    """CLI: status - everything worth knowing, in one screen."""
+    cfg = load_overnight()
+    print("kill switch : %s"
+          % ("ON - serial-queue disabled" if os.path.exists(OFF_FILE) else "off"))
+    print("blank split : %s"
+          % ("on" if os.path.exists(SPLIT_FILE) else "off"))
+    if cfg:
+        scope = cfg.get("project") or "(any project)"
+        print("overnight   : ON   scope=%s" % scope)
+        print("              gate: %s min / %s tools / %s commits"
+              " (hard cap %s min, max %s nudges)"
+              % (cfg["min_minutes"], cfg["min_tools"], cfg["min_commits"],
+                 cfg["hard_cap_minutes"], cfg["max_nudges"]))
+    else:
+        print("overnight   : off")
+    print("state dir   : %s" % STATE_DIR)
+
+    try:
+        names = [n for n in os.listdir(STATE_DIR) if n.endswith(".queue.jsonl")]
+    except OSError:
+        names = []
+    if not names:
+        print("")
+        print("no session queues")
+        return
+
+    now = time.time()
+    print("")
+    print("%-38s %5s %9s  %s" % ("session", "queued", "idle_min", "current item"))
+    for name in sorted(names):
+        sid = name.split(".")[0]
+        queue_file, state_file = paths(sid)
+        queue = read_queue(queue_file)
+        state = load_state(state_file)
+        seen = state.get("last_activity_ts") or state.get("last_submit_ts") or now
+        item = " ".join((state.get("item_prompt") or "").split())[:38]
+        print("%-38s %6d %9.1f  %s"
+              % (sid, len(queue), (now - seen) / 60.0, item or "-"))
+
+
+def handle_preview(argv):
+    """CLI: preview [file] - show how a batch would split, before running it."""
+    if argv and argv[0] != "-":
+        try:
+            with open(argv[0], "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError as exc:
+            print("cannot read %s: %s" % (argv[0], exc))
+            sys.exit(1)
+    else:
+        text = sys.stdin.read()
+
+    segments = split_blank_lines(text)
+    print("%d item(s) would be delivered:" % len(segments))
+    for i, seg in enumerate(segments, 1):
+        print("%2d. [%5d chars] %s" % (i, len(seg), " ".join(seg.split())[:66]))
+    if len(segments) < 2:
+        print("")
+        print("Only one segment. Items must be separated by a BLANK line, and "
+              "no item may contain one.")
+
+
+def _hook_command(mode):
+    """The command line to register for a hook, preferring the bash launcher."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    launcher = os.path.join(here, "run.sh")
+    if os.path.exists(launcher):
+        return 'bash "%s" %s' % (launcher.replace(chr(92), "/"), mode)
+    script = os.path.abspath(__file__).replace(chr(92), "/")
+    return '"%s" "%s" %s' % (sys.executable.replace(chr(92), "/"), script, mode)
+
+
+def _is_ours(entry):
+    return "serial" in json.dumps(entry, ensure_ascii=False).lower()
+
+
+def handle_install(argv):
+    """CLI: install | uninstall - register the hooks in settings.json."""
+    removing = bool(argv) and argv[0] == "uninstall"
+    settings = {}
+    if os.path.exists(SETTINGS_PATH):
+        try:
+            with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+        except Exception as exc:
+            print("refusing to touch unparseable %s: %s" % (SETTINGS_PATH, exc))
+            sys.exit(1)
+        backup = SETTINGS_PATH + ".serial-queue-backup"
+        with open(backup, "w", encoding="utf-8") as f:
+            json.dump(settings, f, ensure_ascii=False, indent=2)
+        print("backup: %s" % backup)
+    elif removing:
+        print("nothing to uninstall: %s does not exist" % SETTINGS_PATH)
+        return
+
+    wanted = (("UserPromptSubmit", "prompt-submit",
+               "serial-queue: checking message burst..."),
+              ("Stop", "stop", "serial-queue: feeding next queued message..."))
+    hooks = settings.setdefault("hooks", {})
+    for event, mode, message in wanted:
+        kept = [e for e in hooks.get(event, []) if not _is_ours(e)]
+        if not removing:
+            kept.append({"hooks": [{"type": "command",
+                                    "command": _hook_command(mode),
+                                    "timeout": 10,
+                                    "statusMessage": message}]})
+        if kept:
+            hooks[event] = kept
+        else:
+            hooks.pop(event, None)
+    if not hooks:
+        settings.pop("hooks", None)
+
+    os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+        json.dump(settings, f, ensure_ascii=False, indent=2)
+    log("uninstall" if removing else "install", settings=SETTINGS_PATH)
+
+    if removing:
+        print("removed serial-queue hooks from %s" % SETTINGS_PATH)
+        return
+    print("installed into %s" % SETTINGS_PATH)
+    for event, mode, _ in wanted:
+        print("  %-17s %s" % (event, _hook_command(mode)))
+    print("")
+    print("Restart Claude Code (or start a new session) for the hooks to load.")
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
 
@@ -697,6 +878,15 @@ def main():
         return
     if mode == "split":
         handle_split(sys.argv[2:])
+        return
+    if mode == "status":
+        handle_status()
+        return
+    if mode == "preview":
+        handle_preview(sys.argv[2:])
+        return
+    if mode in ("install", "uninstall"):
+        handle_install([mode])
         return
 
     try:

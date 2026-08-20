@@ -6,12 +6,15 @@ allowed-tools: Bash
 
 Run the serial-queue CLI for the request in `$ARGUMENTS` (default: `status`).
 
-The CLI lives at `${CLAUDE_PLUGIN_ROOT}/hooks/run.sh`. The current session id is
-the UUID in your transcript path. Map the request to one of:
+The CLI lives at `${CLAUDE_PLUGIN_ROOT}/hooks/run.sh`. The session id is
+optional — `latest`, or omitting it, resolves to the most recently active
+session. Map the request to one of:
 
 | Request | Command |
 |---|---|
-| `status` | `bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" overnight status` and `... queue <session-id> list` |
+| `status` | `bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" status` — one screen: kill switch, split, gate config, every session's queue |
+| `preview <file>` | `... preview <file>` — how a batch would split, before running it |
+| `install` / `uninstall` | `... install` — register the hooks in settings.json (backs up first, idempotent) |
 | `list` | `bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" queue <session-id> list` |
 | `clean` | `... queue <session-id> clean` — drops client-injected pseudo-prompts and junk retries |
 | `clear` | `... queue <session-id> clear` — drops everything still queued |

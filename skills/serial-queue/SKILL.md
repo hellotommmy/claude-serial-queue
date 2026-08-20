@@ -45,6 +45,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <mode> [args]
 
 | Mode | Effect |
 |---|---|
+| `status` | kill switch, split, gate config and every session's queue |
+| `preview [file]` | show how a batch would split, before running it |
+| `install` / `uninstall` | register or remove the hooks in `settings.json` |
 | `queue <session-id> list` | show what is still queued |
 | `queue <session-id> clean` | drop pseudo-prompts (`<task-notification>` etc.) and junk retries |
 | `queue <session-id> clear` | drop everything queued |
@@ -55,7 +58,11 @@ bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <mode> [args]
 | `overnight status` | print the active config |
 
 Gate keys: `min_minutes`, `min_tools`, `min_commits`, `hard_cap_minutes`,
-`max_nudges`, `report`, `split_blank`.
+`max_nudges`, `report`, `split_blank`, `project`.
+
+The session id is optional: `latest` (or omitting it) resolves to the most
+recently active session. Set `project=<path>` so a gate armed for one repo does
+not hold unrelated sessions on the same machine to the same floor.
 
 ## Sizing the gate
 

@@ -44,9 +44,15 @@ message rather than advancing. Each finished item is appended to
 /plugin install serial-queue
 ```
 
-Or clone anywhere and register the two hooks in `~/.claude/settings.json`
-manually, pointing at `hooks/run.sh` with the `prompt-submit` and `stop`
-arguments.
+Or clone it anywhere and let it register itself:
+
+```
+bash hooks/run.sh install      # writes ~/.claude/settings.json, backup first
+bash hooks/run.sh uninstall    # removes only its own entries
+```
+
+`install` is idempotent and leaves every other setting untouched. Restart
+Claude Code afterwards so the hooks load.
 
 Requires `bash` and any Python 3. `hooks/run.sh` probes `python3`, `python`,
 then `py`, and exits quietly if none works, so a broken interpreter never
@@ -76,6 +82,23 @@ them jump the line.
 /serial-queue clean     # drop pseudo-prompts and junk retries
 ```
 
+## Commands
+
+Every command takes the session id, but `latest` (or nothing at all) resolves
+to the most recently active session, so you never need to dig a UUID out of a
+transcript path.
+
+```
+bash hooks/run.sh status                  # everything, one screen
+bash hooks/run.sh preview batch.txt       # how a batch would split, before running it
+bash hooks/run.sh queue list              # what is still queued
+bash hooks/run.sh queue clean             # drop pseudo-prompts and junk retries
+bash hooks/run.sh queue <src> move latest # rescue a queue stranded by a restart
+```
+
+Preview first. The most common batch mistake is an item that contains a blank
+line of its own, which silently turns N items into N+1.
+
 ## Overnight mode
 
 ```
@@ -101,6 +124,14 @@ bash hooks/run.sh overnight off
 | `max_nudges` | 8 | give up pushing after this many rounds |
 | `report` | `overnight-report.md` | per-item report, relative to the project dir |
 | `split_blank` | `true` | split merged prompts on blank lines |
+| `project` | `""` | limit the gate to one project tree; empty means anywhere |
+
+Scope a run to the project it belongs to, so a gate armed for one repo does not
+hold every other session on the machine to a 45-minute floor:
+
+```
+bash hooks/run.sh overnight on project=/path/to/repo min_minutes=60
+```
 
 The gate only applies to **batch** runs — a lone message in an unrelated
 session is never held to the floor, even with overnight mode left on.
