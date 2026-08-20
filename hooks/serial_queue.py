@@ -51,8 +51,10 @@ SPLIT_FILE = os.path.join(STATE_DIR, "serial-queue.split")
 LOG_FILE = os.path.join(STATE_DIR, "serial-queue.log")
 
 BURST_WINDOW_SECS = 3.0   # prompts closer together than this = one flushed batch
-STALE_QUEUE_SECS = 2 * 60 * 60        # drop queued items older than 2h (e.g. Esc)
-STALE_QUEUE_SECS_OVERNIGHT = 24 * 60 * 60  # an overnight tail item waits hours
+# A queued item can legitimately wait many hours (the tail of a long batch),
+# and this window must NOT depend on a mode toggle: shortening it retroactively
+# voids queued work that was still perfectly live. Only abandoned items age out.
+STALE_QUEUE_SECS = 24 * 60 * 60
 MAX_FEEDS_PER_CYCLE = 50   # hard cap against any runaway continuation loop
 MAX_BLOCKS_PER_CYCLE = 400  # feeds + nudges combined
 # A turn killed by a connection error never fires Stop, so the queue would
@@ -137,9 +139,9 @@ def save_state(state_file, state):
 
 
 def read_queue(queue_file, cfg=None):
-    """Return live queue items, silently purging stale ones."""
-    window = STALE_QUEUE_SECS_OVERNIGHT if cfg else STALE_QUEUE_SECS
-    items = []
+    """Return live queue items, dropping stale ones (and saying so in the log)."""
+    window = STALE_QUEUE_SECS
+    items, dropped = [], 0
     try:
         with open(queue_file, "r", encoding="utf-8") as f:
             for line in f:
@@ -152,8 +154,13 @@ def read_queue(queue_file, cfg=None):
                     continue
                 if time.time() - item.get("ts", 0) <= window:
                     items.append(item)
+                else:
+                    dropped += 1
     except FileNotFoundError:
         pass
+    if dropped:
+        log("queue_stale_drop", dropped=dropped, kept=len(items),
+            window_hours=round(window / 3600.0, 1))
     return items
 
 
