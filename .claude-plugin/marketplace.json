@@ -1,0 +1,20 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-serial-queue",
+  "description": "Serial delivery of queued messages for Claude Code, with an optional overnight advance gate",
+  "owner": {
+    "name": "hellotommmy"
+  },
+  "plugins": [
+    {
+      "name": "serial-queue",
+      "description": "Deliver queued messages one at a time instead of merging them into a single turn, with an optional overnight advance gate that holds each item until it has actually been worked",
+      "author": {
+        "name": "hellotommmy"
+      },
+      "category": "workflow",
+      "keywords": ["hooks", "queue", "workflow", "overnight", "batch"],
+      "source": "./"
+    }
+  ]
+}

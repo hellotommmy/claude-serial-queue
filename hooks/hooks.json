@@ -1,0 +1,29 @@
+{
+  "description": "serial-queue - one queued message per turn, with an optional advance gate",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" prompt-submit",
+            "timeout": 10,
+            "statusMessage": "serial-queue: checking message burst..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop",
+            "timeout": 10,
+            "statusMessage": "serial-queue: feeding next queued message..."
+          }
+        ]
+      }
+    ]
+  }
+}
