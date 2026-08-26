@@ -14,8 +14,10 @@ Mechanism (two hooks, registered by the plugin or in settings.json):
 Overnight mode (opt-in, ~/.claude/serial-queue/serial-queue.overnight):
   * The client merges Ctrl+Enter-queued messages into ONE prompt joined by
     blank lines, so nothing downstream ever sees a burst. In overnight mode the
-    submit hook splits on blank lines deterministically instead of relying on
-    the model to notice.
+    submit hook splits the merged prompt back apart at delimiter lines — a line
+    containing only ***###*** (configurable). Markdown and pasted documents are
+    full of blank lines, so blank-line splitting survives only as the opt-in
+    split_blank fallback for batches that contain no delimiter.
   * An ADVANCE GATE holds each item until it has actually been worked: minimum
     wall-clock, minimum tool calls, and at least one git commit. Falling short
     re-injects a "keep going" nudge rather than delivering the next item.
@@ -64,6 +66,10 @@ MAX_BLOCKS_PER_CYCLE = 400  # feeds + nudges combined
 # After this much silence the chain is presumed dead and prompts pass through.
 RESUME_AFTER_SECS = 15 * 60
 BYPASS_PREFIX = "!!"   # a prompt starting with this always bypasses the queue
+# Item boundary for batch splitting: a line containing only this token. Chosen
+# so no markdown / semi-structured document produces one by accident (a pasted
+# handoff full of blank lines and --- rules once became 30 "tasks").
+DEFAULT_DELIMITER = "***###***"
 
 # Client-injected pseudo-prompts. These are not the user talking, so they must
 # never be captured into the queue (3 of them polluted the 2026-08-20 run).
@@ -83,7 +89,8 @@ OVERNIGHT_DEFAULTS = {
     "hard_cap_minutes": 100,  # force advance so one item cannot eat the night
     "max_nudges": 8,        # give up nudging after this many pushbacks
     "report": "overnight-report.md",
-    "split_blank": True,
+    "delimiter": DEFAULT_DELIMITER,  # item boundary: a line with only this
+    "split_blank": False,   # legacy fallback when no delimiter is present
     "project": "",          # limit the gate to one project tree; "" = anywhere
 }
 
@@ -227,6 +234,25 @@ def split_blank_lines(text):
     """Split a client-merged prompt back into its original messages."""
     parts = [p.strip() for p in re.split(r"\n\s*\n", text or "")]
     return [p for p in parts if p]
+
+
+def split_on_delimiter(text, delimiter):
+    """Split a batch at lines holding only the delimiter; None when absent."""
+    boundary = re.compile(
+        r"^[ \t]*%s[ \t]*\r?$" % re.escape(delimiter), re.MULTILINE)
+    if not boundary.search(text or ""):
+        return None
+    parts = [p.strip() for p in boundary.split(text)]
+    return [p for p in parts if p]
+
+
+def split_file_mode():
+    """None when the split sentinel is absent, else "delimiter" or "blank"."""
+    try:
+        with open(SPLIT_FILE, "r", encoding="utf-8") as f:
+            return "blank" if "blank" in f.read() else "delimiter"
+    except OSError:
+        return None
 
 
 def transcript_size(path):
@@ -463,23 +489,27 @@ def handle_prompt_submit(payload):
         }, ensure_ascii=False))
         return
 
-    # Overnight mode: the client already merged the queued messages into one
-    # prompt joined by blank lines. Split deterministically.
-    # The client merges queued messages before any hook sees them, so the
-    # burst path above almost never fires in practice; blank-line splitting is
-    # what actually separates them. Opt-in, because a normal multi-paragraph
-    # message would otherwise be torn apart too.
-    split_on = os.path.exists(SPLIT_FILE) or (cfg and cfg.get("split_blank", True))
-    segments = [prompt]
-    if split_on:
-        segments = split_blank_lines(prompt) or [prompt]
+    # The client merges queued messages into one prompt before any hook sees
+    # them, so the burst path above almost never fires in practice; splitting
+    # the merged prompt is what actually separates them. The boundary is a
+    # line containing only the delimiter. A batch without any delimiter stays
+    # ONE item — blank-line splitting once shredded a pasted handoff document
+    # into 30 "tasks", so it is only a fallback the user asks for by name.
+    mode = split_file_mode()
+    delimiter = (cfg or {}).get("delimiter") or DEFAULT_DELIMITER
+    segments, via = [prompt], "delimiter"
+    if cfg or mode:
+        parts = split_on_delimiter(prompt, delimiter)
+        if parts is None and ((cfg or {}).get("split_blank") or mode == "blank"):
+            parts, via = split_blank_lines(prompt), "blank"
+        segments = parts or [prompt]
 
     if len(segments) > 1:
         for seg in segments[1:]:
             queue.append({"ts": now, "prompt": seg})
         write_queue(queue_file, queue)
-        log("split_blank", session_id=session_id, parts=len(segments),
-            queue_len=len(queue))
+        log("split", session_id=session_id, parts=len(segments),
+            via=via, queue_len=len(queue))
 
     state["feeds_this_cycle"] = 0
     state["blocks_this_cycle"] = 0
@@ -670,26 +700,31 @@ def handle_queue(argv):
 
 
 def handle_split(argv):
-    """CLI: split on | off | status - blank-line splitting outside overnight."""
+    """CLI: split on [blank] | off | status - batch splitting outside overnight."""
     action = argv[0] if argv else "status"
     if action == "on":
+        mode = "blank" if "blank" in argv[1:] else "delimiter"
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(SPLIT_FILE, "w", encoding="utf-8") as f:
-            f.write("blank-line splitting enabled")
-        log("split_on")
-        print("blank-line splitting ON")
+            f.write(mode)
+        log("split_on", mode=mode)
+        print("splitting ON - boundary: a line containing only %s%s"
+              % (DEFAULT_DELIMITER,
+                 ", plus blank-line fallback" if mode == "blank" else ""))
     elif action == "off":
         try:
             os.remove(SPLIT_FILE)
-            print("blank-line splitting OFF")
+            print("splitting OFF")
         except OSError:
-            print("blank-line splitting already off")
+            print("splitting already off")
         log("split_off")
     elif action == "status":
-        print("blank-line splitting %s"
-              % ("ON" if os.path.exists(SPLIT_FILE) else "OFF"))
+        mode = split_file_mode()
+        print("splitting %s" % ({"delimiter": "ON (delimiter lines)",
+                                 "blank": "ON (delimiter lines + blank fallback)",
+                                 None: "OFF"}[mode]))
     else:
-        print("usage: split on|off|status")
+        print("usage: split on [blank] | off | status")
         sys.exit(2)
 
 
@@ -740,8 +775,12 @@ def handle_status():
     cfg = load_overnight()
     print("kill switch : %s"
           % ("ON - serial-queue disabled" if os.path.exists(OFF_FILE) else "off"))
-    print("blank split : %s"
-          % ("on" if os.path.exists(SPLIT_FILE) else "off"))
+    mode = split_file_mode()
+    blank_on = bool((cfg or {}).get("split_blank")) or mode == "blank"
+    print("split       : %s   boundary: %s%s"
+          % (mode or ("overnight batches" if cfg else "off"),
+             (cfg or {}).get("delimiter") or DEFAULT_DELIMITER,
+             " (+blank fallback)" if blank_on else ""))
     if cfg:
         scope = cfg.get("project") or "(any project)"
         print("overnight   : ON   scope=%s" % scope)
@@ -788,14 +827,23 @@ def handle_preview(argv):
     else:
         text = sys.stdin.read()
 
-    segments = split_blank_lines(text)
-    print("%d item(s) would be delivered:" % len(segments))
+    cfg = load_overnight()
+    delimiter = (cfg or {}).get("delimiter") or DEFAULT_DELIMITER
+    segments = split_on_delimiter(text, delimiter)
+    via = "delimiter %s" % delimiter
+    if segments is None:
+        if (cfg or {}).get("split_blank") or split_file_mode() == "blank":
+            segments = split_blank_lines(text)
+            via = "blank lines (fallback - no delimiter found)"
+        else:
+            segments = [text.strip()] if text.strip() else []
+            via = "none - no delimiter found, delivered as ONE item"
+    print("%d item(s) would be delivered (split: %s):" % (len(segments), via))
     for i, seg in enumerate(segments, 1):
         print("%2d. [%5d chars] %s" % (i, len(seg), " ".join(seg.split())[:66]))
     if len(segments) < 2:
         print("")
-        print("Only one segment. Items must be separated by a BLANK line, and "
-              "no item may contain one.")
+        print("Separate items with a line containing only:  %s" % delimiter)
 
 
 def _hook_command(mode):

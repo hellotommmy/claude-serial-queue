@@ -18,7 +18,7 @@ session. Map the request to one of:
 | `list` | `bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" queue <session-id> list` |
 | `clean` | `... queue <session-id> clean` — drops client-injected pseudo-prompts and junk retries |
 | `clear` | `... queue <session-id> clear` — drops everything still queued |
-| `split on` / `split off` | `bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" split on` — blank-line splitting outside overnight mode |
+| `split on` / `split off` | `bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" split on` — delimiter splitting outside overnight mode (`split on blank` adds the legacy blank-line fallback) |
 | `overnight on` | `... overnight on [min_minutes=45 min_tools=80 min_commits=1 hard_cap_minutes=100]` |
 | `overnight off` | `... overnight off` |
 

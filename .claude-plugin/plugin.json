@@ -1,7 +1,7 @@
 {
   "name": "serial-queue",
   "description": "Deliver queued messages one at a time instead of merging them into a single turn, with an optional overnight advance gate that holds each item until it has actually been worked",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
     "name": "hellotommmy"
   },

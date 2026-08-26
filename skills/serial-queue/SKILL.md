@@ -12,9 +12,12 @@ them one at a time, and can hold each one until it has actually been worked.
 ## How the pieces fit
 
 - **UserPromptSubmit hook** — captures a burst into a per-session queue file,
-  and, when blank-line splitting is enabled (`split on`, or overnight mode),
-  splits one merged prompt back into its original messages. The client merges
-  before any hook runs, so blank lines are usually the only separator left.
+  and, when splitting is enabled (`split on`, or overnight mode), splits one
+  merged prompt back into its original messages at **delimiter lines** — a line
+  containing only `***###***` (configurable via the `delimiter` gate key).
+  A batch with no delimiter stays ONE item; blank-line splitting is only a
+  legacy fallback (`split_blank=true` or `split on blank`), because it tears
+  pasted markdown documents apart.
 - **Stop hook** — when a reply ends, feeds exactly one queued message back as a
   continuation, so item N+1 is not visible until item N's reply is finished.
 - **Advance gate** (overnight mode only) — before feeding the next item, checks
@@ -52,13 +55,13 @@ bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <mode> [args]
 | `queue <session-id> clean` | drop pseudo-prompts (`<task-notification>` etc.) and junk retries |
 | `queue <session-id> clear` | drop everything queued |
 | `queue <src-id> move <dst-id>` | hand a stranded queue to another session |
-| `split on\|off\|status` | blank-line splitting for ordinary sessions |
-| `overnight on [k=v ...]` | enable blank-line splitting + the advance gate |
+| `split on [blank]\|off\|status` | delimiter splitting for ordinary sessions (`blank` adds the legacy fallback) |
+| `overnight on [k=v ...]` | enable delimiter splitting + the advance gate |
 | `overnight off` | disable both |
 | `overnight status` | print the active config |
 
 Gate keys: `min_minutes`, `min_tools`, `min_commits`, `hard_cap_minutes`,
-`max_nudges`, `report`, `split_blank`, `project`.
+`max_nudges`, `report`, `delimiter`, `split_blank`, `project`.
 
 The session id is optional: `latest` (or omitting it) resolves to the most
 recently active session. Set `project=<path>` so a gate armed for one repo does
@@ -82,7 +85,7 @@ for depth than the gate does.
 ## Diagnosing a stalled run
 
 Everything is logged as JSONL at `~/.claude/serial-queue/serial-queue.log`.
-Useful events: `split_blank`, `stop_feed`, `gate_nudge`, `item_done`,
+Useful events: `split`, `stop_feed`, `gate_nudge`, `item_done`,
 `chain_resumed`, `system_passthrough`.
 
 A turn killed by a connection error never fires Stop, so the queue stops

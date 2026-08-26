@@ -24,7 +24,7 @@ item has met a floor of elapsed time, tool calls, and commits.
 
 | Hook | Behavior |
 |---|---|
-| `UserPromptSubmit` | captures a burst of prompts into a per-session queue; with blank-line splitting on, splits one merged prompt back into its original messages |
+| `UserPromptSubmit` | captures a burst of prompts into a per-session queue; with splitting on, splits one merged prompt back into its original messages at delimiter lines |
 | `Stop` | when a reply finishes, feeds exactly one queued message back as a continuation |
 
 Item N+1 is never visible until item N's reply is complete, so each one is
@@ -62,13 +62,22 @@ instead of hardcoding a name.
 
 ## Everyday use
 
-The client merges queued messages *before* any hook runs, so in practice the
-separator between them is a blank line, not a second submit event. Splitting on
-blank lines is therefore **opt-in** — a normal multi-paragraph message would
-otherwise be torn into pieces:
+The client merges queued messages *before* any hook runs, so nothing downstream
+ever sees a burst — splitting the merged prompt is what actually separates
+them. The item boundary is a **delimiter line**: a line containing only
 
 ```
-bash hooks/run.sh split on      # blank-line splitting for ordinary sessions
+***###***
+```
+
+chosen so that markdown and pasted semi-structured documents never produce one
+by accident. (Early versions split on blank lines; a pasted handoff document
+promptly became 30 "tasks". Blank-line splitting survives only as an explicit
+fallback for batches that contain no delimiter.)
+
+```
+bash hooks/run.sh split on        # delimiter splitting for ordinary sessions
+bash hooks/run.sh split on blank  # …plus the legacy blank-line fallback
 bash hooks/run.sh split off
 bash hooks/run.sh split status
 ```
@@ -96,8 +105,8 @@ bash hooks/run.sh queue clean             # drop pseudo-prompts and junk retries
 bash hooks/run.sh queue <src> move latest # rescue a queue stranded by a restart
 ```
 
-Preview first. The most common batch mistake is an item that contains a blank
-line of its own, which silently turns N items into N+1.
+Preview first. A batch with no delimiter line is delivered as ONE item — the
+preview says so explicitly, before the run wastes a night finding out.
 
 ## Overnight mode
 
@@ -105,9 +114,10 @@ line of its own, which silently turns N items into N+1.
 bash hooks/run.sh overnight on
 ```
 
-Then paste your whole batch as **one message with blank lines between items**
-(or queue them with Ctrl+Enter — the client merges them the same way). The hook
-splits deterministically; the gate holds each item.
+Then paste your whole batch as **one message with `***###***` on its own line
+between items** (or queue them with Ctrl+Enter and type the delimiter between
+messages — the client merges them into one prompt either way). The hook splits
+deterministically; the gate holds each item.
 
 ```
 bash hooks/run.sh overnight on min_minutes=60 min_tools=120 hard_cap_minutes=150
@@ -123,7 +133,8 @@ bash hooks/run.sh overnight off
 | `hard_cap_minutes` | 100 | force advance so one item cannot eat the night |
 | `max_nudges` | 8 | give up pushing after this many rounds |
 | `report` | `overnight-report.md` | per-item report, relative to the project dir |
-| `split_blank` | `true` | split merged prompts on blank lines |
+| `delimiter` | `***###***` | item boundary: a line containing only this token |
+| `split_blank` | `false` | legacy fallback: split on blank lines when no delimiter is present |
 | `project` | `""` | limit the gate to one project tree; empty means anywhere |
 
 Scope a run to the project it belongs to, so a gate armed for one repo does not
@@ -169,7 +180,7 @@ bash hooks/run.sh queue <src-session-id> move <dst-session-id>
 State lives in `~/.claude/serial-queue/` (override with
 `SERIAL_QUEUE_STATE_DIR`): one `<session-id>.queue.jsonl` per session, matching
 `.state.json`, and a JSONL debug log at `serial-queue.log` recording every
-`split_blank`, `stop_feed`, `gate_nudge`, `item_done` and `chain_resumed`.
+`split`, `stop_feed`, `gate_nudge`, `item_done` and `chain_resumed`.
 
 Kill switch: create `~/.claude/serial-queue/serial-queue.off`.
 
