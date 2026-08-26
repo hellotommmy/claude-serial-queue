@@ -55,9 +55,10 @@ SETTINGS_PATH = os.path.join(HOME_DIR, "settings.json")
 LOG_MAX_BYTES = 5 * 1024 * 1024   # roll over instead of growing forever
 
 BURST_WINDOW_SECS = 3.0   # prompts closer together than this = one flushed batch
-# A queued item can legitimately wait many hours (the tail of a long batch),
-# and this window must NOT depend on a mode toggle: shortening it retroactively
-# voids queued work that was still perfectly live. Only abandoned items age out.
+# A queued item can legitimately wait DAYS (the tail of a gated batch drains
+# at 60-100 minutes per item), so this window is measured against the queue
+# file's mtime — activity — never against an item's own enqueue time while the
+# chain is alive. Only an abandoned queue ages out. See read_queue.
 STALE_QUEUE_SECS = 24 * 60 * 60
 MAX_FEEDS_PER_CYCLE = 50   # hard cap against any runaway continuation loop
 MAX_BLOCKS_PER_CYCLE = 400  # feeds + nudges combined
@@ -194,8 +195,22 @@ def save_state(state_file, state):
 
 
 def read_queue(queue_file, cfg=None):
-    """Return live queue items, dropping stale ones (and saying so in the log)."""
+    """Return live queue items, dropping abandoned ones (and logging it).
+
+    Staleness is judged per BATCH, not per item. A gated overnight batch
+    legitimately drains for longer than any per-item window (16 items at
+    60-100 minutes each is over a day), and its tail items carry the ts of
+    the original submit — they must not age out while the queue is still
+    actively being fed from. The file's mtime moves on every append and
+    every pop, so an actively draining queue is never stale; only a file
+    untouched for the whole window is an abandoned chain, and then the
+    per-item check drops what is old.
+    """
     window = STALE_QUEUE_SECS
+    try:
+        untouched = time.time() - os.path.getmtime(queue_file)
+    except OSError:
+        untouched = 0.0
     items, dropped = [], 0
     try:
         with open(queue_file, "r", encoding="utf-8") as f:
@@ -207,14 +222,15 @@ def read_queue(queue_file, cfg=None):
                     item = json.loads(line)
                 except Exception:
                     continue
-                if time.time() - item.get("ts", 0) <= window:
+                if untouched <= window or time.time() - item.get("ts", 0) <= window:
                     items.append(item)
                 else:
                     dropped += 1
     except FileNotFoundError:
         pass
     if dropped:
-        log("queue_stale_drop", dropped=dropped, kept=len(items),
+        log("queue_stale_drop", queue_file=os.path.basename(queue_file),
+            dropped=dropped, kept=len(items),
             window_hours=round(window / 3600.0, 1))
     return items
 
