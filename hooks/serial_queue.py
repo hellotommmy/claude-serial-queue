@@ -351,6 +351,35 @@ def start_item_state(index, prompt, transcript, cwd, total=0):
     }
 
 
+# Keys one item may override via a line "@gate k=v [k=v ...]" in its text.
+# A batch is not uniform: a full-corpus analysis legitimately needs a hard cap
+# of hours, while a "launch it in the background and move on" item should
+# advance after minutes (that is how concurrency works here - the item starts
+# a nohup'd process, the serial lane moves on, a later item collects results).
+# The global gate stays the default; the item itself carries the exception.
+GATE_OVERRIDE_KEYS = ("min_minutes", "min_tools", "min_commits",
+                      "hard_cap_minutes", "max_nudges")
+
+
+def item_gate(cfg, prompt):
+    """The gate config for one item: global cfg plus the item's @gate line."""
+    eff = dict(cfg)
+    m = re.search(r"^[ \t]*@gate[ \t]+(.+)$", prompt or "", re.MULTILINE)
+    if not m:
+        return eff
+    for kv in m.group(1).split():
+        if "=" not in kv:
+            continue
+        key, value = kv.split("=", 1)
+        if key not in GATE_OVERRIDE_KEYS:
+            continue
+        try:
+            eff[key] = json.loads(value)
+        except ValueError:
+            pass
+    return eff
+
+
 def evaluate_gate(cfg, state, transcript, cwd):
     """Decide whether the current item has been worked hard enough to advance."""
     now = time.time()
@@ -575,7 +604,8 @@ def handle_stop(payload):
 
     # Overnight mode: hold the current item until it has actually been worked.
     if cfg and state.get("item_started_ts"):
-        verdict = evaluate_gate(cfg, state, transcript, cwd)
+        gate_cfg = item_gate(cfg, state.get("item_prompt", ""))
+        verdict = evaluate_gate(gate_cfg, state, transcript, cwd)
         if verdict["nudge"]:
             state["item_nudges"] = verdict["nudges"]
             state["blocks_this_cycle"] = blocks + 1
@@ -586,7 +616,7 @@ def handle_stop(payload):
             print(json.dumps({"decision": "block", "reason": verdict["reason"]},
                              ensure_ascii=False))
             return
-        finish_item(cfg, state, cwd, verdict)
+        finish_item(gate_cfg, state, cwd, verdict)
 
     if not queue:
         for k in ITEM_KEYS:
@@ -625,10 +655,12 @@ def handle_stop(payload):
         % (len(queue), item.get("prompt", ""))
     )
     if cfg:
+        fed_gate = item_gate(cfg, item.get("prompt", ""))
         reason += (
             "\n\n[推进闸门已生效] 这一条必须达到:耗时 >= %d 分钟、工具调用 >= %d 次、"
             "至少 %d 个 git commit,否则不会推进到下一条。请深入做实事并在里程碑处提交。"
-            % (cfg["min_minutes"], cfg["min_tools"], cfg["min_commits"])
+            % (fed_gate["min_minutes"], fed_gate["min_tools"],
+               fed_gate["min_commits"])
         )
     print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
 

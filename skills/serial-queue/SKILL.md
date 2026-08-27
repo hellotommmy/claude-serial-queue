@@ -63,6 +63,12 @@ bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <mode> [args]
 Gate keys: `min_minutes`, `min_tools`, `min_commits`, `hard_cap_minutes`,
 `max_nudges`, `report`, `delimiter`, `split_blank`, `project`.
 
+An item can override the gate for itself with a `@gate k=v [k=v ...]` line
+anywhere in its text (keys: min_minutes, min_tools, min_commits,
+hard_cap_minutes, max_nudges) — hour-plus analyses raise hard_cap_minutes;
+"launch in background and move on" items shrink the gate to minutes and a
+later item collects the results.
+
 The session id is optional: `latest` (or omitting it) resolves to the most
 recently active session. Set `project=<path>` so a gate armed for one repo does
 not hold unrelated sessions on the same machine to the same floor.

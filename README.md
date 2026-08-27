@@ -147,6 +147,35 @@ bash hooks/run.sh overnight on project=/path/to/repo min_minutes=60
 The gate only applies to **batch** runs — a lone message in an unrelated
 session is never held to the floor, even with overnight mode left on.
 
+### Per-item gate overrides
+
+A batch is not uniform: a full-corpus analysis legitimately needs a hard cap
+of hours, while other items fit the default hour. An item can override the
+gate for itself with a line anywhere in its text:
+
+```
+@gate hard_cap_minutes=360 min_minutes=180
+```
+
+Recognized keys: `min_minutes`, `min_tools`, `min_commits`,
+`hard_cap_minutes`, `max_nudges`. Everything else stays at the global config.
+
+### Background items (concurrency)
+
+The serial lane is one Claude session, so real concurrency comes from
+background processes. Give the launching item a tiny gate and have it start
+the work detached (`nohup ... &`), verify it is running, and end its turn;
+queue a matching collect item later:
+
+```
+@gate min_minutes=5 min_tools=5 min_commits=0
+Launch the full-corpus run with nohup into results/bigrun/, record the PID,
+and end the turn. Do not wait for it.
+```
+
+The long job then runs concurrently while the queue serves other items, and
+the collect item reaps the results when its turn comes.
+
 ### Writing items worth an hour
 
 The gate enforces effort, not direction. Items phrased as conversational
