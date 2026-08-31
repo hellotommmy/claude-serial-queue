@@ -78,6 +78,10 @@ SYSTEM_PROMPT_PREFIXES = (
     "<task-notification>", "<local-command-", "<command-name>",
     "<command-message>", "<command-args>", "<system-reminder>",
     "<user-memory-input>", "<bash-input>", "<bash-stdout>", "<bash-stderr>",
+    # Cross-session mail is a coordinator talking, not the user queueing work.
+    # It arrives wrapped in this tag, so even a "!!" bypass prefix inside is
+    # invisible to the prefix check - one such kick got swallowed whole.
+    "<cross-session-message",
 )
 
 ITEM_KEYS = ("item_index", "item_prompt", "item_started_ts", "item_offset",
